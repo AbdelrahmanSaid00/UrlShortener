@@ -28,6 +28,7 @@ public sealed class UrlsController : ControllerBase
             var response = await _urlShortenerService.CreateShortUrlAsync(
                 request.OriginalUrl,
                 baseUrl,
+                request.ExpiresInDays,
                 cancellationToken);
 
             return Created(response.ShortUrl, response);
@@ -35,7 +36,7 @@ public sealed class UrlsController : ControllerBase
         catch (ArgumentException ex)
         {
             return Problem(
-                title: "Invalid URL",
+                title: "Invalid Request",
                 detail: ex.Message,
                 statusCode: StatusCodes.Status400BadRequest);
         }

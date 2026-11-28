@@ -11,6 +11,8 @@ public sealed class UrlShortenerService : IUrlShortenerService
     private const int InitialCodeLength = ShortCodeGenerator.CodeLength;
     private const int MaxCodeLength = 12;
     private const int MaxRetriesPerLength = 3;
+    private const int DefaultExpirationDays = 30;
+    private const int MaxExpirationDays = 365;
 
     private readonly AppDbContext _dbContext;
     private readonly ShortCodeGenerator _codeGenerator;
@@ -29,6 +31,7 @@ public sealed class UrlShortenerService : IUrlShortenerService
     public async Task<ShortUrlResponse> CreateShortUrlAsync(
         string originalUrl,
         string baseUrl,
+        int? expiresInDays = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(originalUrl) ||
@@ -40,15 +43,25 @@ public sealed class UrlShortenerService : IUrlShortenerService
                 nameof(originalUrl));
         }
 
+        var effectiveExpirationDays = expiresInDays ?? DefaultExpirationDays;
+        if (effectiveExpirationDays < 1 || effectiveExpirationDays > MaxExpirationDays)
+        {
+            throw new ArgumentException(
+                $"Expiration must be between 1 and {MaxExpirationDays} days.",
+                nameof(expiresInDays));
+        }
+
         for (int length = InitialCodeLength; length <= MaxCodeLength; length++)
         {
             for (int attempt = 1; attempt <= MaxRetriesPerLength; attempt++)
             {
+                var now = DateTime.UtcNow;
                 var entity = new ShortUrl
                 {
                     ShortCode = _codeGenerator.Generate(length),
                     OriginalUrl = uri.AbsoluteUri,
-                    CreatedAt = DateTime.UtcNow
+                    CreatedAt = now,
+                    ExpiresAt = now.AddDays(effectiveExpirationDays)
                 };
 
                 _dbContext.ShortUrls.Add(entity);
@@ -61,7 +74,8 @@ public sealed class UrlShortenerService : IUrlShortenerService
                         entity.ShortCode,
                         $"{baseUrl.TrimEnd('/')}/{entity.ShortCode}",
                         entity.OriginalUrl,
-                        entity.CreatedAt);
+                        entity.CreatedAt,
+                        entity.ExpiresAt);
                 }
                 catch (DbUpdateException ex)
                     when (ex.InnerException is PostgresException pgEx &&

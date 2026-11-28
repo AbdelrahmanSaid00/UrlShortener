@@ -4,5 +4,6 @@ public sealed record ShortUrlResponse(
     string ShortCode,
     string ShortUrl,
     string OriginalUrl,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    DateTime? ExpiresAt);
 
