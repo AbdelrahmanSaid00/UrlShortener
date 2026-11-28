@@ -10,7 +10,7 @@ public interface IUrlShortenerService
         int? expiresInDays = null,
         CancellationToken cancellationToken = default);
 
-    Task<string?> GetOriginalUrlAsync(
+    Task<ShortUrlResolveResult> ResolveShortUrlAsync(
         string shortCode,
         CancellationToken cancellationToken = default);
 }

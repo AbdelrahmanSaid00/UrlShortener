@@ -45,20 +45,25 @@ public sealed class UrlsController : ControllerBase
     [HttpGet("/{shortCode}")]
     [ProducesResponseType(StatusCodes.Status302Found)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status410Gone)]
     public async Task<IActionResult> RedirectToOriginalUrl(
         string shortCode,
         CancellationToken cancellationToken)
     {
-        var originalUrl = await _urlShortenerService.GetOriginalUrlAsync(
+        var result = await _urlShortenerService.ResolveShortUrlAsync(
             shortCode,
             cancellationToken);
 
-        if (originalUrl is null)
+        return result.Status switch
         {
-            return NotFound();
-        }
-
-        return Redirect(originalUrl);
+            ShortUrlResolveStatus.Found => Redirect(result.OriginalUrl!),
+            ShortUrlResolveStatus.NotFound => NotFound(),
+            ShortUrlResolveStatus.Expired => Problem(
+                title: "Short URL Expired",
+                detail: "This short URL has expired and is no longer available.",
+                statusCode: StatusCodes.Status410Gone),
+            _ => NotFound()
+        };
     }
 }
 

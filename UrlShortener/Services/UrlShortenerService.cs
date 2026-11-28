@@ -99,15 +99,27 @@ public sealed class UrlShortenerService : IUrlShortenerService
             $"Failed to generate a unique short code after escalating from length {InitialCodeLength} to {MaxCodeLength}.");
     }
 
-    public async Task<string?> GetOriginalUrlAsync(
+    public async Task<ShortUrlResolveResult> ResolveShortUrlAsync(
         string shortCode,
         CancellationToken cancellationToken = default)
     {
-        return await _dbContext.ShortUrls
+        var record = await _dbContext.ShortUrls
             .AsNoTracking()
             .Where(u => u.ShortCode == shortCode)
-            .Select(u => u.OriginalUrl)
+            .Select(u => new { u.OriginalUrl, u.ExpiresAt })
             .FirstOrDefaultAsync(cancellationToken);
+
+        if (record is null)
+        {
+            return ShortUrlResolveResult.NotFound;
+        }
+
+        if (record.ExpiresAt.HasValue && record.ExpiresAt.Value <= DateTime.UtcNow)
+        {
+            return ShortUrlResolveResult.Expired;
+        }
+
+        return ShortUrlResolveResult.Found(record.OriginalUrl);
     }
 }
 
