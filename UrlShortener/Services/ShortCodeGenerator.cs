@@ -8,9 +8,11 @@ public class ShortCodeGenerator
 
     public const int CodeLength = 7;
 
-    public string Generate()
+    public string Generate(int length = CodeLength)
     {
-        return RandomNumberGenerator.GetString(Alphabet, CodeLength);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+
+        return RandomNumberGenerator.GetString(Alphabet, length);
     }
 }
 

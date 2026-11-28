@@ -8,15 +8,22 @@ namespace UrlShortener.Services;
 
 public sealed class UrlShortenerService : IUrlShortenerService
 {
-    private const int MaxRetries = 3;
+    private const int InitialCodeLength = ShortCodeGenerator.CodeLength;
+    private const int MaxCodeLength = 12;
+    private const int MaxRetriesPerLength = 3;
 
     private readonly AppDbContext _dbContext;
-    private readonly ShortCodeGenerator _shortCodeGenerator;
+    private readonly ShortCodeGenerator _codeGenerator;
+    private readonly ILogger<UrlShortenerService> _logger;
 
-    public UrlShortenerService(AppDbContext dbContext, ShortCodeGenerator shortCodeGenerator)
+    public UrlShortenerService(
+        AppDbContext dbContext,
+        ShortCodeGenerator codeGenerator,
+        ILogger<UrlShortenerService> logger)
     {
         _dbContext = dbContext;
-        _shortCodeGenerator = shortCodeGenerator;
+        _codeGenerator = codeGenerator;
+        _logger = logger;
     }
 
     public async Task<ShortUrlResponse> CreateShortUrlAsync(
@@ -33,37 +40,49 @@ public sealed class UrlShortenerService : IUrlShortenerService
                 nameof(originalUrl));
         }
 
-        for (var attempt = 0; attempt < MaxRetries; attempt++)
+        for (int length = InitialCodeLength; length <= MaxCodeLength; length++)
         {
-            var entity = new ShortUrl
+            for (int attempt = 1; attempt <= MaxRetriesPerLength; attempt++)
             {
-                ShortCode = _shortCodeGenerator.Generate(),
-                OriginalUrl = uri.AbsoluteUri,
-                CreatedAt = DateTime.UtcNow
-            };
+                var entity = new ShortUrl
+                {
+                    ShortCode = _codeGenerator.Generate(length),
+                    OriginalUrl = uri.AbsoluteUri,
+                    CreatedAt = DateTime.UtcNow
+                };
 
-            _dbContext.ShortUrls.Add(entity);
+                _dbContext.ShortUrls.Add(entity);
 
-            try
-            {
-                await _dbContext.SaveChangesAsync(cancellationToken);
+                try
+                {
+                    await _dbContext.SaveChangesAsync(cancellationToken);
 
-                return new ShortUrlResponse(
-                    entity.ShortCode,
-                    $"{baseUrl.TrimEnd('/')}/{entity.ShortCode}",
-                    entity.OriginalUrl,
-                    entity.CreatedAt);
+                    return new ShortUrlResponse(
+                        entity.ShortCode,
+                        $"{baseUrl.TrimEnd('/')}/{entity.ShortCode}",
+                        entity.OriginalUrl,
+                        entity.CreatedAt);
+                }
+                catch (DbUpdateException ex)
+                    when (ex.InnerException is PostgresException pgEx &&
+                          pgEx.SqlState == PostgresErrorCodes.UniqueViolation)
+                {
+                    _dbContext.Entry(entity).State = EntityState.Detached;
+                }
             }
-            catch (DbUpdateException ex)
-                when (ex.InnerException is PostgresException pgEx &&
-                      pgEx.SqlState == PostgresErrorCodes.UniqueViolation)
+
+            if (length < MaxCodeLength)
             {
-                _dbContext.Entry(entity).State = EntityState.Detached;
+                _logger.LogWarning(
+                    "Exhausted {MaxRetries} attempts for short code length {CurrentLength} due to unique constraint collisions. Escalating to length {NextLength}.",
+                    MaxRetriesPerLength,
+                    length,
+                    length + 1);
             }
         }
 
         throw new InvalidOperationException(
-            "Failed to generate a unique short code after multiple attempts.");
+            $"Failed to generate a unique short code after escalating from length {InitialCodeLength} to {MaxCodeLength}.");
     }
 
     public async Task<string?> GetOriginalUrlAsync(
