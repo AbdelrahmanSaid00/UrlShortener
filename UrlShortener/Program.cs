@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using UrlShortener.Caching;
 using UrlShortener.Data;
 using UrlShortener.Services;
 
@@ -7,6 +8,9 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddMemoryCache(options => options.SizeLimit = 10_000);
+builder.Services.AddSingleton<IShortUrlCache, MemoryShortUrlCache>();
 
 builder.Services.AddSingleton<ShortCodeGenerator>();
 builder.Services.AddScoped<IUrlShortenerService, UrlShortenerService>();
