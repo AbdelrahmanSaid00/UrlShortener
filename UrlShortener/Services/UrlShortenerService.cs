@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using UrlShortener.Caching;
 using UrlShortener.Data;
 using UrlShortener.DTOs;
 using UrlShortener.Models;
@@ -16,15 +17,18 @@ public sealed class UrlShortenerService : IUrlShortenerService
 
     private readonly AppDbContext _dbContext;
     private readonly ShortCodeGenerator _codeGenerator;
+    private readonly IShortUrlCache _cache;
     private readonly ILogger<UrlShortenerService> _logger;
 
     public UrlShortenerService(
         AppDbContext dbContext,
         ShortCodeGenerator codeGenerator,
+        IShortUrlCache cache,
         ILogger<UrlShortenerService> logger)
     {
         _dbContext = dbContext;
         _codeGenerator = codeGenerator;
+        _cache = cache;
         _logger = logger;
     }
 
@@ -70,6 +74,15 @@ public sealed class UrlShortenerService : IUrlShortenerService
                 {
                     await _dbContext.SaveChangesAsync(cancellationToken);
 
+                    await _cache.SetAsync(
+                        entity.ShortCode,
+                        new CachedShortUrl(
+                            Exists: true,
+                            ShortUrlId: entity.Id,
+                            OriginalUrl: entity.OriginalUrl,
+                            ExpiresAt: entity.ExpiresAt),
+                        cancellationToken);
+
                     return new ShortUrlResponse(
                         entity.ShortCode,
                         $"{baseUrl.TrimEnd('/')}/{entity.ShortCode}",
@@ -103,23 +116,40 @@ public sealed class UrlShortenerService : IUrlShortenerService
         string shortCode,
         CancellationToken cancellationToken = default)
     {
-        var record = await _dbContext.ShortUrls
-            .AsNoTracking()
-            .Where(u => u.ShortCode == shortCode)
-            .Select(u => new { u.OriginalUrl, u.ExpiresAt })
-            .FirstOrDefaultAsync(cancellationToken);
+        var cached = await _cache.GetOrCreateAsync(
+            shortCode,
+            async ct =>
+            {
+                var record = await _dbContext.ShortUrls
+                    .AsNoTracking()
+                    .Where(u => u.ShortCode == shortCode)
+                    .Select(u => new { u.Id, u.OriginalUrl, u.ExpiresAt })
+                    .FirstOrDefaultAsync(ct);
 
-        if (record is null)
+                if (record is null)
+                {
+                    return new CachedShortUrl(Exists: false);
+                }
+
+                return new CachedShortUrl(
+                    Exists: true,
+                    ShortUrlId: record.Id,
+                    OriginalUrl: record.OriginalUrl,
+                    ExpiresAt: record.ExpiresAt);
+            },
+            cancellationToken);
+
+        if (!cached.Exists)
         {
             return ShortUrlResolveResult.NotFound;
         }
 
-        if (record.ExpiresAt.HasValue && record.ExpiresAt.Value <= DateTime.UtcNow)
+        if (cached.ExpiresAt.HasValue && cached.ExpiresAt.Value <= DateTime.UtcNow)
         {
             return ShortUrlResolveResult.Expired;
         }
 
-        return ShortUrlResolveResult.Found(record.OriginalUrl);
+        return ShortUrlResolveResult.Found(cached.OriginalUrl!);
     }
 }
 
