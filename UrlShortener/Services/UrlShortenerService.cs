@@ -149,7 +149,7 @@ public sealed class UrlShortenerService : IUrlShortenerService
             return ShortUrlResolveResult.Expired;
         }
 
-        return ShortUrlResolveResult.Found(cached.OriginalUrl!);
+        return ShortUrlResolveResult.Found(cached.ShortUrlId, cached.OriginalUrl!);
     }
 }
 
