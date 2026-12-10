@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using UrlShortener.Analytics;
 using UrlShortener.Caching;
 using UrlShortener.Data;
 using UrlShortener.Services;
@@ -11,6 +12,9 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 
 builder.Services.AddMemoryCache(options => options.SizeLimit = 10_000);
 builder.Services.AddSingleton<IShortUrlCache, MemoryShortUrlCache>();
+
+builder.Services.AddSingleton<IClickTrackingQueue, ClickTrackingQueue>();
+builder.Services.AddHostedService<ClickEventBackgroundWorker>();
 
 builder.Services.AddSingleton<ShortCodeGenerator>();
 builder.Services.AddScoped<IUrlShortenerService, UrlShortenerService>();
