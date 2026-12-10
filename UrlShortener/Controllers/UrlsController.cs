@@ -9,15 +9,18 @@ namespace UrlShortener.Controllers;
 public sealed class UrlsController : ControllerBase
 {
     private readonly IUrlShortenerService _urlShortenerService;
+    private readonly IUrlAnalyticsService _urlAnalyticsService;
     private readonly IClickTrackingQueue _clickTrackingQueue;
     private readonly ILogger<UrlsController> _logger;
 
     public UrlsController(
         IUrlShortenerService urlShortenerService,
+        IUrlAnalyticsService urlAnalyticsService,
         IClickTrackingQueue clickTrackingQueue,
         ILogger<UrlsController> logger)
     {
         _urlShortenerService = urlShortenerService;
+        _urlAnalyticsService = urlAnalyticsService;
         _clickTrackingQueue = clickTrackingQueue;
         _logger = logger;
     }
@@ -91,6 +94,23 @@ public sealed class UrlsController : ControllerBase
                 statusCode: StatusCodes.Status410Gone),
             _ => NotFound()
         };
+    }
+
+    [HttpGet("api/urls/{shortCode}/stats")]
+    [ProducesResponseType(typeof(UrlStatsResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetShortUrlStats(
+        string shortCode,
+        CancellationToken cancellationToken)
+    {
+        var stats = await _urlAnalyticsService.GetStatsAsync(shortCode, cancellationToken);
+
+        if (stats is null)
+        {
+            return NotFound();
+        }
+
+        return Ok(stats);
     }
 }
 
