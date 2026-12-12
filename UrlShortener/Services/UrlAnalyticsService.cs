@@ -1,24 +1,41 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using UrlShortener.Data;
 using UrlShortener.DTOs;
+using UrlShortener.Validation;
 
 namespace UrlShortener.Services;
 
 public sealed class UrlAnalyticsService : IUrlAnalyticsService
 {
     private const int TopItemsLimit = 10;
+    private const string StatsCacheKeyPrefix = "url-stats:";
+    private static readonly TimeSpan StatsCacheTtl = TimeSpan.FromSeconds(30);
 
     private readonly AppDbContext _dbContext;
+    private readonly IMemoryCache _cache;
 
-    public UrlAnalyticsService(AppDbContext dbContext)
+    public UrlAnalyticsService(AppDbContext dbContext, IMemoryCache cache)
     {
         _dbContext = dbContext;
+        _cache = cache;
     }
 
     public async Task<UrlStatsResponse?> GetStatsAsync(
         string shortCode,
         CancellationToken cancellationToken = default)
     {
+        if (!ShortCodeValidator.IsValid(shortCode))
+        {
+            return null;
+        }
+
+        var cacheKey = $"{StatsCacheKeyPrefix}{shortCode}";
+        if (_cache.TryGetValue(cacheKey, out UrlStatsResponse? cachedStats) && cachedStats is not null)
+        {
+            return cachedStats;
+        }
+
         var url = await _dbContext.ShortUrls
             .AsNoTracking()
             .Where(u => u.ShortCode == shortCode)
@@ -46,11 +63,21 @@ public sealed class UrlAnalyticsService : IUrlAnalyticsService
             .AsNoTracking()
             .Where(c => c.ShortUrlId == url.Id);
 
-        var totalClicks = await clicks.LongCountAsync(cancellationToken);
+        var counts = await clicks
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                TotalClicks = g.LongCount(),
+                ClicksLast24Hours = g.LongCount(c => c.ClickedAt >= last24Hours),
+                ClicksLast7Days = g.LongCount(c => c.ClickedAt >= last7Days)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var totalClicks = counts?.TotalClicks ?? 0;
 
         if (totalClicks == 0)
         {
-            return new UrlStatsResponse(
+            var emptyResponse = new UrlStatsResponse(
                 ShortCode: url.ShortCode,
                 OriginalUrl: url.OriginalUrl,
                 CreatedAt: url.CreatedAt,
@@ -64,19 +91,17 @@ public sealed class UrlAnalyticsService : IUrlAnalyticsService
                 TopBrowsers: Array.Empty<StatCountItem>(),
                 TopReferers: Array.Empty<StatCountItem>(),
                 DailyClicks: Array.Empty<DailyClickItem>());
+
+            CacheStats(cacheKey, emptyResponse);
+            return emptyResponse;
         }
+
+        var clicksLast24Hours = counts!.ClicksLast24Hours;
+        var clicksLast7Days = counts.ClicksLast7Days;
 
         var uniqueVisitors = await clicks
             .Select(c => c.IpAddress)
             .Distinct()
-            .LongCountAsync(cancellationToken);
-
-        var clicksLast24Hours = await clicks
-            .Where(c => c.ClickedAt >= last24Hours)
-            .LongCountAsync(cancellationToken);
-
-        var clicksLast7Days = await clicks
-            .Where(c => c.ClickedAt >= last7Days)
             .LongCountAsync(cancellationToken);
 
         var rawTopDevices = await clicks
@@ -123,7 +148,7 @@ public sealed class UrlAnalyticsService : IUrlAnalyticsService
             .Select(x => new DailyClickItem(DateOnly.FromDateTime(x.Date), x.Count))
             .ToList();
 
-        return new UrlStatsResponse(
+        var response = new UrlStatsResponse(
             ShortCode: url.ShortCode,
             OriginalUrl: url.OriginalUrl,
             CreatedAt: url.CreatedAt,
@@ -137,6 +162,21 @@ public sealed class UrlAnalyticsService : IUrlAnalyticsService
             TopBrowsers: topBrowsers,
             TopReferers: topReferers,
             DailyClicks: dailyClicks);
+
+        CacheStats(cacheKey, response);
+        return response;
+    }
+
+    private void CacheStats(string cacheKey, UrlStatsResponse response)
+    {
+        _cache.Set(
+            cacheKey,
+            response,
+            new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = StatsCacheTtl,
+                Size = 1
+            });
     }
 }
 
