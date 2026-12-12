@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using UrlShortener.Data;
 using UrlShortener.DTOs;
+using UrlShortener.Validation;
 
 namespace UrlShortener.Services;
 
@@ -19,6 +20,11 @@ public sealed class UrlAnalyticsService : IUrlAnalyticsService
         string shortCode,
         CancellationToken cancellationToken = default)
     {
+        if (!ShortCodeValidator.IsValid(shortCode))
+        {
+            return null;
+        }
+
         var url = await _dbContext.ShortUrls
             .AsNoTracking()
             .Where(u => u.ShortCode == shortCode)
