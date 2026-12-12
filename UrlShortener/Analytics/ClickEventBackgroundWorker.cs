@@ -139,6 +139,13 @@ public sealed class ClickEventBackgroundWorker : BackgroundService
             }
             catch (Exception ex)
             {
+                if (ex is DbUpdateException { InnerException: PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation } } &&
+                    batch.Count > 1)
+                {
+                    await RecoverFromForeignKeyViolationAsync(batch, ct);
+                    return;
+                }
+
                 if (IsNonRetryableException(ex) || attempt == MaxFlushAttempts)
                 {
                     _logger.LogError(
@@ -163,6 +170,62 @@ public sealed class ClickEventBackgroundWorker : BackgroundService
 
                 await Task.Delay(delay, ct);
             }
+        }
+    }
+
+    private async Task RecoverFromForeignKeyViolationAsync(
+        List<ClickEventMessage> batch,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var recoveryScope = _scopeFactory.CreateScope();
+            var recoveryDbContext = recoveryScope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+            var distinctShortUrlIds = batch
+                .Select(m => m.ShortUrlId)
+                .Distinct()
+                .ToList();
+
+            var existingShortUrlIds = await recoveryDbContext.ShortUrls
+                .AsNoTracking()
+                .Where(u => distinctShortUrlIds.Contains(u.Id))
+                .Select(u => u.Id)
+                .ToHashSetAsync(ct);
+
+            var validMessages = batch
+                .Where(m => existingShortUrlIds.Contains(m.ShortUrlId))
+                .ToList();
+
+            var droppedCount = batch.Count - validMessages.Count;
+
+            _logger.LogWarning(
+                "Foreign key violation (23503) detected in batch of {TotalCount} click events. Dropped {DroppedCount} orphaned event(s); {ValidCount} valid event(s) remain.",
+                batch.Count,
+                droppedCount,
+                validMessages.Count);
+
+            if (validMessages.Count > 0)
+            {
+                var validEntities = validMessages.Select(MapToEntity).ToList();
+                recoveryDbContext.ClickEvents.AddRange(validEntities);
+                await recoveryDbContext.SaveChangesAsync(ct);
+
+                _logger.LogInformation(
+                    "Recovered and flushed {Count} valid click events to the database.",
+                    validEntities.Count);
+            }
+        }
+        catch (Exception recoveryEx)
+        {
+            _logger.LogError(
+                recoveryEx,
+                "Failed to recover valid click events from batch of {Count} after foreign key violation (23503). Dropping batch.",
+                batch.Count);
+        }
+        finally
+        {
+            batch.Clear();
         }
     }
 
